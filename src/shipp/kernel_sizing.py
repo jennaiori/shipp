@@ -243,8 +243,8 @@ def build_sizing_model(
                     + model.p_vec2_discharge[t] - model.p_vec2_charge[t])
 
     # --- revenue and cost expressions ---
-    factor_eco = npf.npv(discount_rate_eco, np.ones(n_year)) - 1
-    factor_env = npf.npv(discount_rate_env, np.ones(n_year)) - 1
+    factor_eco = npf.npv(discount_rate_eco, np.ones(n_year+1)) - 1
+    factor_env = npf.npv(discount_rate_env, np.ones(n_year+1)) - 1
 
     revenue_eco = pyo.Expression(expr=365 * 24 / n * factor_eco * sum(
         (price_eco.data[t] + beta_obj)
@@ -265,7 +265,9 @@ def build_sizing_model(
 
     opex_eco = pyo.Expression(expr=- factor_eco * (
         prod1.opex_fix_economic * model.x1
-        + prod2.opex_fix_economic * model.x2))
+        + prod2.opex_fix_economic * model.x2
+        + stor1.opex_fix_economic * model.e_cap1
+        + stor2.opex_fix_economic * model.e_cap2))
     model.opex_eco = opex_eco
 
     capex_eco = pyo.Expression(expr=(
@@ -495,7 +497,8 @@ def solve_sizing_SOO(model, meta, dimension='economic'):
 
 
 def solve_sizing_MOO(model, meta, method='weighted_sum', weights=None,
-                     n_points=11, eps=1e-4, verbose=False):
+                     n_points=11, eps=1e-4, grid='environmental',
+                     verbose=False):
     if not meta['env_available']:
         raise ValueError(
             "MOO requires environmental costs; the following assets "
@@ -578,16 +581,26 @@ def solve_sizing_MOO(model, meta, method='weighted_sum', weights=None,
         if n_pts < 1:
             raise ValueError(
                 "n_points must be >= 1 for augmecon, got {}".format(n_pts))
+        if grid not in ('economic', 'environmental'):
+            raise ValueError(
+                "grid must be 'economic' or 'environmental', got '{}'".format(grid))
+
+        if grid == 'environmental':
+            anchor_dim, other_dim = 'economic', 'environmental'
+            J_anchor, J_other = model.J_eco, model.J_env
+        else:
+            anchor_dim, other_dim = 'environmental', 'economic'
+            J_anchor, J_other = model.J_env, model.J_eco
 
         # --- payoff table with lexicographic tie-break ---
-        sol_eco = solve_sizing_SOO(model, meta, dimension='economic')
-        j_eco_max = sol_eco['objectives']['economic']
+        sol_anchor = solve_sizing_SOO(model, meta, dimension=anchor_dim)
+        j_anchor_max = sol_anchor['objectives'][anchor_dim]
 
         if hasattr(model, 'obj'):
             model.del_component(model.obj)
         model.lex_fix = pyo.Constraint(
-            expr=model.J_eco >= j_eco_max * (1 - 1e-9))
-        model.obj = pyo.Objective(expr=model.J_env, sense=pyo.maximize)
+            expr=J_anchor >= j_anchor_max * (1 - 1e-9))
+        model.obj = pyo.Objective(expr=J_other, sense=pyo.maximize)
         opt = pyo.SolverFactory(meta['name_solver'])
         if 'gurobi' in meta['name_solver']:
             opt.options['MIPGap'] = 1e-4
@@ -600,47 +613,48 @@ def solve_sizing_MOO(model, meta, method='weighted_sum', weights=None,
                 and results.solver.termination_condition
                 is pyo.TerminationCondition.optimal):
             raise RuntimeError(
-                "Lexicographic payoff solve (eco->env) failed: status={}, "
-                "termination={}".format(results.solver.status,
+                "Lexicographic payoff solve ({}->{}) failed: status={}, "
+                "termination={}".format(anchor_dim, other_dim,
+                                        results.solver.status,
                                         results.solver.termination_condition))
-        j_env_at_eco_max = pyo.value(model.J_env)
+        j_other_at_anchor_max = pyo.value(J_other)
         model.del_component(model.obj)
         model.del_component(model.lex_fix)
 
-        sol_env = solve_sizing_SOO(model, meta, dimension='environmental')
-        j_env_max = sol_env['objectives']['environmental']
+        sol_other = solve_sizing_SOO(model, meta, dimension=other_dim)
+        j_other_max = sol_other['objectives'][other_dim]
 
-        r_env = j_env_max - j_env_at_eco_max
-        if r_env < 1e-12:
+        r_other = j_other_max - j_other_at_anchor_max
+        if r_other < 1e-12:
             raise ValueError(
-                "Environmental range is zero; AUGMECON is undefined.")
-        step = r_env / n_pts
-        margin = max(1e-9 * step, 1e-12 * abs(j_env_max))
+                "{} range is zero; AUGMECON is undefined.".format(other_dim))
+        step = r_other / n_pts
+        margin = max(1e-9 * step, 1e-12 * abs(j_other_max))
 
         # --- slack variable, RHS param, constraint, objective (once) ---
         if hasattr(model, 'obj'):
             model.del_component(model.obj)
-        model.s_env = pyo.Var(domain=pyo.NonNegativeReals)
-        model.augmecon_rhs = pyo.Param(initialize=j_env_at_eco_max,
-                                       mutable=True)
+        model.s_other = pyo.Var(domain=pyo.NonNegativeReals)
+        model.augmecon_rhs = pyo.Param(initialize=j_other_at_anchor_max,
+                                    mutable=True)
         model.augmecon_con = pyo.Constraint(
-            expr=model.J_env - model.s_env == model.augmecon_rhs)
+            expr=J_other - model.s_other == model.augmecon_rhs)
         model.obj = pyo.Objective(
-            expr=model.J_eco + eps * model.s_env / r_env,
+            expr=J_anchor + eps * model.s_other / r_other,
             sense=pyo.maximize)
 
         solutions = []
         k = 0
         try:
             while k <= n_pts:
-                e_k = j_env_at_eco_max + k * step
+                e_k = j_other_at_anchor_max + k * step
                 if k == n_pts:
                     e_k -= margin
                 model.augmecon_rhs.set_value(e_k)
 
                 if verbose:
                     print("  eps_k={:.4g} (k={})...".format(e_k, k),
-                          end=" ", flush=True)
+                        end=" ", flush=True)
                 t_w = time.perf_counter()
 
                 opt = pyo.SolverFactory(meta['name_solver'])
@@ -660,23 +674,24 @@ def solve_sizing_MOO(model, meta, method='weighted_sum', weights=None,
                         and term is pyo.TerminationCondition.optimal):
                     eco_val = pyo.value(model.J_eco)
                     env_val = pyo.value(model.J_env)
-                    slack = pyo.value(model.s_env)
+                    slack = pyo.value(model.s_other)
                     if verbose:
                         print("{:.2f} s  J_eco={:.4g}  J_env={:.4g}  "
-                              "s={:.4g}".format(t_solve, eco_val, env_val,
+                            "s={:.4g}".format(t_solve, eco_val, env_val,
                                                 slack))
                     solutions.append({
                         'method': 'augmecon',
+                        'grid': grid,
                         'epsilon': e_k,
-                        'scale_env': r_env,
+                        'scale_env': r_other,
                         'objectives': {'economic': eco_val,
-                                       'environmental': env_val},
+                                    'environmental': env_val},
                         'os_result': extract_solution(model, meta),
                     })
                     b = int(slack / step)
                     k += 1 + max(b, 0)
                 elif term in (pyo.TerminationCondition.infeasible,
-                              pyo.TerminationCondition.infeasibleOrUnbounded):
+                            pyo.TerminationCondition.infeasibleOrUnbounded):
                     if verbose:
                         print("infeasible, early exit")
                     break
@@ -689,7 +704,7 @@ def solve_sizing_MOO(model, meta, method='weighted_sum', weights=None,
             model.del_component(model.obj)
             model.del_component(model.augmecon_con)
             model.del_component(model.augmecon_rhs)
-            model.del_component(model.s_env)
+            model.del_component(model.s_other)
 
         return solutions
 

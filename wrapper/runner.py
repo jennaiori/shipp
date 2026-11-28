@@ -157,7 +157,9 @@ def run_case(case):
         'stor1': capex_env_s1, 'stor2': capex_env_s2,
     }
     opex_eco = {'prod1': prod1.opex_fix_economic,
-                'prod2': prod2.opex_fix_economic}
+                'prod2': prod2.opex_fix_economic,
+                'stor1': stor1.opex_fix_economic,
+                'stor2': stor2.opex_fix_economic}
 
     budget = sc.get('budget')
     if budget is not None:
@@ -217,6 +219,7 @@ def run_case(case):
                 weights=tn.get('weight_sweep'),
                 n_points=tn.get('n_points', 11),
                 eps=tn.get('epsilon', 1e-4),
+                grid=mode,
                 verbose=verbose)
     t_wall = time.perf_counter() - t
     if verbose:
@@ -250,13 +253,13 @@ def run_case(case):
         start_dt = pd.Timestamp(
             "{}-01-01 00:00".format(price_year), tz='UTC').tz_localize(None)
         price_label = ('Price [EUR/MWh]' if mode == 'economic'
-                       else 'MDF [kgCO2e/MWh]')
+                       else 'MEF [kgCO2e/MWh]')
         price_series = price_eco if mode == 'economic' else price_env
         plot_dispatch(
             sols[0]['os_result'],
             price=price_series.data,
             grid_cap=sc['p_grid_max'],
-            h_start=0, h_end=24 * 365,
+            h_start=24 * 59, h_end=24 * 66+1,
             title="{} SOO dispatch".format(mode.capitalize()),
             max_points=8760,
             start_datetime=start_dt,
@@ -291,8 +294,8 @@ if __name__ == '__main__':
             'stor2': {'name': None,   'costs_year': 2020},
         },
         'technical': {
-            'mode': 'environmental',
-            'method': 'weighted_sum',
+            'mode': 'economic',
+            'method': 'augmecon',
             'env_price_source': 'aef',
             'token': '96e53647b34ef4fb37b6958e9285eff9938ad7ce',
             'budget_tol': 1e-4,
@@ -301,9 +304,9 @@ if __name__ == '__main__':
             'beta_obj': BETA_OBJ_DEFAULT,
             'verbose': True,
             'plot_dispatch': True,
-            'weight_sweep': [0.0, 0.0125, 0.025, 0.0375, 0.05, 0.075, 0.1, 0.125, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0],
+            'weight_sweep': [0.0, 0.01, 0.025, 0.035, 0.055, 0.075, 0.1, 0.125, 0.16, 0.2, 0.25, 0.32, 0.4, 0.5, 0.6, 0.8, 1.0],
             'epsilon': 1e-4,
-            'n_points': 17,
+            'n_points': 8,
         },
     }
     sols, summaries = run_case(case)

@@ -553,7 +553,7 @@ def build_storage(name, mode, params_json, costs_csv, emissions_csv,
         p_cost_environmental=0.0,
         e_cost_economic=annual_eco,
         e_cost_environmental=annual_env,
-        opex_fix_economic=0.0,
+        opex_fix_economic=c_eco.get('opex', 0.0),
         opex_fix_environmental=0.0,
         opex_var_economic=0.0,
         opex_var_environmental=0.0,
@@ -613,21 +613,22 @@ def plot_dispatch(os_result, price=None, grid_cap=None, title=None,
         stor = [s[::step] for s in stor]
 
     fig = go.Figure()
-
+    
+    names = ['wind', 'solar PV']
     for i, p in enumerate(prod_net):
         fig.add_trace(go.Bar(
-            x=x, y=p, name=f'production {i+1}',
-            marker_color=['#1f77b4', '#17becf'][i % 2],
+            x=x, y=p, name=names[i % 2],
+            marker_color=['#56B4E9', '#E69F00'][i % 2],
         ))
 
     if len(stor) >= 1:
         fig.add_trace(go.Bar(
             x=x, y=np.maximum(stor[0], 0), name='storage discharge',
-            marker_color='#ff7f0e',
+            marker_color='#009E73',
         ))
         fig.add_trace(go.Bar(
             x=x, y=np.minimum(stor[0], 0), name='storage charge',
-            marker_color='#d62728',
+            marker_color='#CC79A7',
         ))
 
     if grid_cap is not None:
@@ -643,7 +644,8 @@ def plot_dispatch(os_result, price=None, grid_cap=None, title=None,
         hovermode='x unified',
         legend=dict(orientation='h', yanchor='bottom', y=1.02,
                     xanchor='right', x=1),
-        height=500,
+        height=900,
+        font=dict(size=27),
     )
 
     if price is not None:
@@ -655,11 +657,12 @@ def plot_dispatch(os_result, price=None, grid_cap=None, title=None,
             price_x = x_full[::step]
         fig.add_trace(go.Scatter(
             x=price_x, y=price_arr, name=price_label,
-            yaxis='y2', mode='lines', line=dict(color='grey', width=1),
+            yaxis='y2', mode='lines', line=dict(color="#3B3B3B", width=2),
         ))
         fig.update_layout(
             yaxis2=dict(title=price_label, overlaying='y',
-                        side='right', showgrid=False),
+                        side='right', showgrid=False,
+                        range=[0, float(np.max(np.asarray(price)))]),
         )
 
     if start_datetime is not None:
@@ -714,8 +717,8 @@ def plot_pareto(sols, mode='economic', output_dir='outputs',
                 'Each solution needs both economic and environmental '
                 'objective values.')
 
-    eco = np.array([sol['objectives']['economic'] for sol in sols])
-    env = np.array([sol['objectives']['environmental'] for sol in sols])
+    eco = np.array([sol['objectives']['economic'] for sol in sols]) * 1e-9
+    env = np.array([sol['objectives']['environmental'] for sol in sols]) * 1e-9
     weights = [sol.get('weight') for sol in sols]
 
     order = np.argsort(env)
@@ -725,10 +728,8 @@ def plot_pareto(sols, mode='economic', output_dir='outputs',
 
     fig, ax = plt.subplots(figsize=(6.4, 4.0))
     if all(w is not None for w in weights):
-        sc = ax.scatter(env, eco, c=weights, cmap='viridis',
-                        edgecolors='k', zorder=3)
-        cbar = fig.colorbar(sc, ax=ax)
-        cbar.set_label('Economic weight')
+        ax.scatter(env, eco, c=weights, cmap='viridis',
+                   edgecolors='k', zorder=3)
     else:
         ax.scatter(env, eco, edgecolors='k', zorder=3)
 
@@ -736,13 +737,22 @@ def plot_pareto(sols, mode='economic', output_dir='outputs',
 
     if annotate_weights and all(w is not None for w in weights):
         for w, e_eco, e_env in zip(weights, eco, env):
-            ax.annotate("w={:.2f}".format(w), (e_env, e_eco),
-                        textcoords="offset points", xytext=(4, 4),
-                        fontsize=8)
+            xytext = (4, 4)
+            ha = 'left'
+            w_str = "{:g}".format(w)
+            ax.annotate("w={}".format(w_str), (e_env, e_eco),
+                        textcoords="offset points", xytext=xytext,
+                        ha=ha, fontsize=8 * 0.8)
 
-    ax.set_xlabel("Net emissions [kgCO2e]")
-    ax.set_ylabel("Net present value [EUR]")
+    ax.set_xlabel("Net emissions [MtCO2e]")
+    ax.set_ylabel("Net present value [BEUR]")
     ax.set_title(title or "Pareto front")
+    x_min, x_max = env.min(), env.max()
+    y_min, y_max = eco.min(), eco.max()
+    x_pad = 0.09 * (x_max - x_min)
+    y_pad = 0.09 * (y_max - y_min)
+    ax.set_xlim(x_min - x_pad, x_max + x_pad)
+    ax.set_ylim(y_min - y_pad, y_max + y_pad)
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
 
@@ -814,11 +824,13 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
         + annual_cost_eco['stor1'] * e_stor1
         + annual_cost_eco['stor2'] * e_stor2
     )
-    factor_eco = npf.npv(discount_rate_eco, np.ones(n_year)) - 1
+    factor_eco = npf.npv(discount_rate_eco, np.ones(n_year+1)) - 1
     if price_eco is not None:
         revenue_eco = float(np.dot(price_eco.data, power_out)) * dt
         opex_total_eco = (opex_eco['prod1'] * x_prod1
-                          + opex_eco['prod2'] * x_prod2)
+                          + opex_eco['prod2'] * x_prod2
+                          + opex_eco['stor1'] * e_stor1
+                          + opex_eco['stor2'] * e_stor2)
         npv_eco = (factor_eco * revenue_eco
                    - factor_eco * opex_total_eco
                    - capex_eff_eco)
@@ -834,7 +846,7 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
         + annual_cost_env['stor1'] * e_stor1
         + annual_cost_env['stor2'] * e_stor2
     )
-    factor_env = npf.npv(discount_rate_env, np.ones(n_year)) - 1
+    factor_env = npf.npv(discount_rate_env, np.ones(n_year+1)) - 1
     if price_env is not None:
         displaced_env = float(np.dot(price_env.data, power_out)) * dt
         npv_env = factor_env * displaced_env - capex_eff_env
