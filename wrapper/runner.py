@@ -4,6 +4,7 @@ import time
 import warnings
 import pandas as pd
 import os
+import numpy as np
 
 from auxiliary_functions import (
     load_env_signal,
@@ -49,11 +50,11 @@ def run_case(case):
             "mode must be 'economic' or 'environmental', got '{}'".format(
                 mode))
     method = tn.get('method', 'SOO')
-    if method not in ('SOO', 'weighted_sum', 'augmecon'):
+    if method not in ('SOO', 'weighted_sum', 'augmecon', 'sweep'):
         raise ValueError(
-            "method must be 'SOO', 'weighted_sum' or 'augmecon', got "
-            "'{}'".format(method))
-
+            "method must be 'SOO', 'weighted_sum', 'augmecon' or 'sweep', "
+            "got '{}'".format(method))
+    
     n = sc['n']
     dt = sc.get('dt', 1.0)
     n_year = sc['n_year']
@@ -167,12 +168,12 @@ def run_case(case):
         i_max = budget * (1 + tol)
         i_min = budget * (1 - tol)
         nominal_costs = {
-            'prod1': capex_eco_p1,
-            'prod2': capex_eco_p2,
+            'prod1':   capex_nominal_eco['prod1'],
+            'prod2':   capex_nominal_eco['prod2'],
             'stor1_p': 0.0,
-            'stor1_e': capex_eco_s1,
+            'stor1_e': capex_nominal_eco['stor1'],
             'stor2_p': 0.0,
-            'stor2_e': capex_eco_s2,
+            'stor2_e': capex_nominal_eco['stor2'],
         }
     else:
         i_max = None
@@ -182,28 +183,29 @@ def run_case(case):
     if verbose:
         print("{:.2f} s".format(time.perf_counter() - t))
 
-    if verbose:
-        print("Building model...", end=" ", flush=True)
-    t = time.perf_counter()
-    model, meta = build_sizing_model(
-        price_eco=price_eco,
-        price_env=price_env,
-        prod1=prod1, prod2=prod2,
-        prof1_unit=prod1_ts, prof2_unit=prod2_ts,
-        stor1=stor1, stor2=stor2,
-        discount_rate_eco=sc['discount_rate'],
-        discount_rate_env=0.0,
-        n_year=n_year,
-        p_grid_max=sc['p_grid_max'], n=n,
-        i_max=i_max, i_min=i_min,
-        nominal_costs=nominal_costs,
-        beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
-        options=dict(
-            name_solver=tn.get('name_solver', 'gurobi'),
-            formulation=tn.get('formulation', 'milp')),
-    )
-    if verbose:
-        print("{:.2f} s".format(time.perf_counter() - t))
+    if method != 'sweep':
+        if verbose:
+            print("Building model...", end=" ", flush=True)
+        t = time.perf_counter()
+        model, meta = build_sizing_model(
+            price_eco=price_eco,
+            price_env=price_env,
+            prod1=prod1, prod2=prod2,
+            prof1_unit=prod1_ts, prof2_unit=prod2_ts,
+            stor1=stor1, stor2=stor2,
+            discount_rate_eco=sc['discount_rate'],
+            discount_rate_env=0.0,
+            n_year=n_year,
+            p_grid_max=sc['p_grid_max'], n=n,
+            i_max=i_max, i_min=i_min,
+            nominal_costs=nominal_costs,
+            beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
+            options=dict(
+                name_solver=tn.get('name_solver', 'gurobi'),
+                formulation=tn.get('formulation', 'milp')),
+        )
+        if verbose:
+            print("{:.2f} s".format(time.perf_counter() - t))
 
     if verbose:
         print("Running {}...".format(method), end=" ", flush=True)
@@ -213,6 +215,56 @@ def run_case(case):
         if method == 'SOO':
             sol = solve_sizing_SOO(model, meta, dimension=mode)
             sols = [sol]
+        elif method == 'sweep':
+            # Grid axes: None means the axis is not swept.
+            if tn['sweep']['p_grid_max'] is None:
+                p_vals = [None]
+            else:
+                s = tn['sweep']['p_grid_max']
+                p_vals = list(np.arange(
+                    s['min'], s['max'] + s['step'] / 2, s['step']))
+            if tn['sweep']['budget'] is None:
+                b_vals = [None]
+            else:
+                s = tn['sweep']['budget']
+                b_vals = list(np.arange(
+                    s['min'], s['max'] + s['step'] / 2, s['step']))
+
+            tol = tn.get('budget_tol', 1e-4)
+            sols = []
+            for p_g in p_vals:
+                for b in b_vals:
+                    # Rebuild the model with the swept constraint values.
+                    i_max_s = b * (1 + tol) if b is not None else None
+                    i_min_s = b * (1 - tol) if b is not None else None
+                    m_s, meta_s = build_sizing_model(
+                        price_eco=price_eco,
+                        price_env=price_env,
+                        prod1=prod1, prod2=prod2,
+                        prof1_unit=prod1_ts, prof2_unit=prod2_ts,
+                        stor1=stor1, stor2=stor2,
+                        discount_rate_eco=sc['discount_rate'],
+                        discount_rate_env=0.0,
+                        n_year=n_year,
+                        p_grid_max=p_g, n=n,
+                        i_max=i_max_s, i_min=i_min_s,
+                        nominal_costs=nominal_costs if b is not None else None,
+                        beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
+                        options=dict(
+                            name_solver=tn.get('name_solver', 'gurobi'),
+                            formulation=tn.get('formulation', 'milp'),
+                            verbose=False),
+                    )
+                    if verbose:
+                        print("  p_grid_max={} budget={}".format(p_g, b),
+                              end=" ", flush=True)
+                    t_s = time.perf_counter()
+                    sol = solve_sizing_SOO(m_s, meta_s, dimension=mode)
+                    if verbose:
+                        print("{:.2f} s".format(time.perf_counter() - t_s))
+                    sol['p_grid_max'] = p_g
+                    sol['budget'] = b
+                    sols.append(sol)
         else:
             sols = solve_sizing_MOO(
                 model, meta, method=method,
@@ -244,6 +296,9 @@ def run_case(case):
         )
         summary['method'] = sol['method']
         summary['dimension'] = sol.get('dimension', mode)
+        if method == 'sweep':
+            summary['p_grid_max'] = sol['p_grid_max']
+            summary['budget'] = sol['budget']
         if 'weight' in sol:
             summary['weight'] = sol['weight']
         summary['objectives'] = sol['objectives']
@@ -295,7 +350,7 @@ if __name__ == '__main__':
         },
         'technical': {
             'mode': 'economic',
-            'method': 'augmecon',
+            'method': 'sweep',
             'env_price_source': 'aef',
             'token': '96e53647b34ef4fb37b6958e9285eff9938ad7ce',
             'budget_tol': 1e-4,
@@ -307,6 +362,10 @@ if __name__ == '__main__':
             'weight_sweep': [0.0, 0.01, 0.025, 0.035, 0.055, 0.075, 0.1, 0.125, 0.16, 0.2, 0.25, 0.32, 0.4, 0.5, 0.6, 0.8, 1.0],
             'epsilon': 1e-4,
             'n_points': 8,
+            'sweep': {
+                'p_grid_max': {'min': 300, 'max': 300, 'step': 25},
+                'budget':     {'min': 10e6, 'max': 1500e6, 'step': 10e6},
+            },
         },
     }
     sols, summaries = run_case(case)
