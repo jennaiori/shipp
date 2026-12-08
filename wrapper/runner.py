@@ -23,6 +23,7 @@ from shipp.kernel_sizing import (
     build_sizing_model,
     solve_sizing_SOO,
     solve_sizing_MOO,
+    solve_sizing_MGA,
 )
 
 
@@ -50,10 +51,10 @@ def run_case(case):
             "mode must be 'economic' or 'environmental', got '{}'".format(
                 mode))
     method = tn.get('method', 'SOO')
-    if method not in ('SOO', 'weighted_sum', 'augmecon', 'sweep'):
+    if method not in ('SOO', 'weighted_sum', 'augmecon', 'sweep', 'mga'):
         raise ValueError(
-            "method must be 'SOO', 'weighted_sum', 'augmecon' or 'sweep', "
-            "got '{}'".format(method))
+            "method must be 'SOO', 'weighted_sum', 'augmecon', 'sweep' "
+            "or 'mga', got '{}'".format(method))
     
     n = sc['n']
     dt = sc.get('dt', 1.0)
@@ -162,34 +163,33 @@ def run_case(case):
                 'stor1': stor1.opex_fix_economic,
                 'stor2': stor2.opex_fix_economic}
 
+    nominal_costs = {
+        'prod1':   capex_nominal_eco['prod1'],
+        'prod2':   capex_nominal_eco['prod2'],
+        'stor1_p': 0.0,
+        'stor1_e': capex_nominal_eco['stor1'],
+        'stor2_p': 0.0,
+        'stor2_e': capex_nominal_eco['stor2'],
+    }
+
     budget = sc.get('budget')
     if budget is not None:
         tol = tn.get('budget_tol', 1e-4)
         i_max = budget * (1 + tol)
         i_min = budget * (1 - tol)
-        nominal_costs = {
-            'prod1':   capex_nominal_eco['prod1'],
-            'prod2':   capex_nominal_eco['prod2'],
-            'stor1_p': 0.0,
-            'stor1_e': capex_nominal_eco['stor1'],
-            'stor2_p': 0.0,
-            'stor2_e': capex_nominal_eco['stor2'],
-        }
     else:
         i_max = None
         i_min = None
-        nominal_costs = None
 
     if verbose:
         print("{:.2f} s".format(time.perf_counter() - t))
 
-    if method != 'sweep':
+    if method != 'sweep' and method != 'mga':
         if verbose:
             print("Building model...", end=" ", flush=True)
         t = time.perf_counter()
         model, meta = build_sizing_model(
-            price_eco=price_eco,
-            price_env=price_env,
+            price_eco=price_eco, price_env=price_env,
             prod1=prod1, prod2=prod2,
             prof1_unit=prod1_ts, prof2_unit=prod2_ts,
             stor1=stor1, stor2=stor2,
@@ -248,7 +248,7 @@ def run_case(case):
                         n_year=n_year,
                         p_grid_max=p_g, n=n,
                         i_max=i_max_s, i_min=i_min_s,
-                        nominal_costs=nominal_costs if b is not None else None,
+                        nominal_costs=nominal_costs,
                         beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
                         options=dict(
                             name_solver=tn.get('name_solver', 'gurobi'),
@@ -265,6 +265,107 @@ def run_case(case):
                     sol['p_grid_max'] = p_g
                     sol['budget'] = b
                     sols.append(sol)
+        elif method == 'mga':
+            if tn['sweep']['budget'] is None:
+                raise ValueError(
+                    "method='mga' needs technical['sweep']['budget'] "
+                    "to anchor via a budget sweep.")
+
+            s = tn['sweep']['budget']
+            b_vals = list(np.arange(
+                s['min'], s['max'] + s['step'] / 2, s['step']))
+            b_tol = tn.get('budget_tol', 1e-4)
+
+            best = None  # (ratio, budget, os_result, J_eco, capex)
+            for b in b_vals:
+                i_max_s = b * (1 + b_tol)
+                i_min_s = b * (1 - b_tol)
+                m_s, meta_s = build_sizing_model(
+                    price_eco=price_eco, price_env=price_env,
+                    prod1=prod1, prod2=prod2,
+                    prof1_unit=prod1_ts, prof2_unit=prod2_ts,
+                    stor1=stor1, stor2=stor2,
+                    discount_rate_eco=sc['discount_rate'],
+                    discount_rate_env=0.0,
+                    n_year=n_year,
+                    p_grid_max=sc['p_grid_max'], n=n,
+                    i_max=i_max_s, i_min=i_min_s,
+                    nominal_costs=nominal_costs,
+                    beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
+                    options=dict(
+                        name_solver=tn.get('name_solver', 'gurobi'),
+                        formulation=tn.get('formulation', 'milp'),
+                        verbose=False),
+                )
+                if verbose:
+                    print("  budget={:.4g}".format(b),
+                          end=" ", flush=True)
+                sol_s = solve_sizing_SOO(m_s, meta_s, dimension='economic')
+                J_eco = sol_s['objectives']['economic']
+                summary_s = build_summary(
+                    mode=mode, tn=tn,
+                    os_result=sol_s['os_result'],
+                    prod1_ts=prod1_ts, prod2_ts=prod2_ts,
+                    price_eco=price_eco, price_env=price_env,
+                    annual_cost_eco=annual_cost_eco,
+                    annual_cost_env=annual_cost_env,
+                    opex_eco=opex_eco,
+                    capex_nominal_eco=capex_nominal_eco,
+                    capex_nominal_env=capex_nominal_env,
+                    discount_rate_eco=sc['discount_rate'],
+                    discount_rate_env=0.0,
+                    n_year=n_year,
+                    t_wall=0.0, caught=[],
+                )
+                capex = summary_s['nominal_capex_meur'] * 1e6
+                ratio = J_eco / capex if capex > 0 else float('-inf')
+                if verbose:
+                    print("J={:.4g}  C={:.4g}  ratio={:.6g}".format(
+                        J_eco, capex, ratio))
+                if best is None or ratio > best[0] + 1e-12:
+                    best = (ratio, b, sol_s['os_result'], J_eco, capex)
+                elif abs(ratio - best[0]) <= 1e-12 and b > best[1]:
+                    best = (ratio, b, sol_s['os_result'], J_eco, capex)
+
+            if best is None:
+                raise RuntimeError(
+                    "MGA anchor sweep found no feasible budget.")
+            _, b_win, anchor_os, J_anchor, capex_anchor = best
+            if verbose:
+                print("Anchor: budget={:.4g}  r_star={:.6g}  J={:.4g}"
+                      .format(b_win, J_anchor / capex_anchor, J_anchor))
+
+            # rebuild at the winning budget so C1/C2 sit on a clean model
+            model, meta = build_sizing_model(
+                price_eco=price_eco, price_env=price_env,
+                prod1=prod1, prod2=prod2,
+                prof1_unit=prod1_ts, prof2_unit=prod2_ts,
+                stor1=stor1, stor2=stor2,
+                discount_rate_eco=sc['discount_rate'],
+                discount_rate_env=0.0,
+                n_year=n_year,
+                p_grid_max=sc['p_grid_max'], n=n,
+                i_max=None, i_min=None,
+                nominal_costs=nominal_costs,
+                beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
+                options=dict(
+                    name_solver=tn.get('name_solver', 'gurobi'),
+                    formulation=tn.get('formulation', 'milp')),
+            )
+
+            sols = solve_sizing_MGA(
+                model, meta, nominal_costs,
+                eps=tn.get('eps', 0.1),
+                alpha=tn.get('alpha', 1.0),
+                max_mga_iter=tn.get('max_mga_iter', 100),
+                angle_tol=tn.get('angle_tol', 5.0),
+                growth_tol=tn.get('growth_tol', 1e-4),
+                anchor={'os_result': anchor_os,
+                        'J_eco': J_anchor,
+                        'capex': capex_anchor},
+                verbose=verbose,
+            )
+            sols[0]['budget'] = b_win
         else:
             sols = solve_sizing_MOO(
                 model, meta, method=method,
@@ -279,6 +380,20 @@ def run_case(case):
 
     summaries = []
     for sol in sols:
+        if method == 'mga' and not sol['mga_feasible']:
+            summaries.append({
+                'method': 'mga',
+                'dimension': mode,
+                'mga_role': sol['mga_role'],
+                'mga_feasible': False,
+                'mga_direction': str(list(sol['mga_direction'])),
+                'mga_infeasible_reason': sol['mga_infeasible_reason'],
+                'r_star': sol['r_star'],
+                'J_ratio': sol['J_ratio'],
+                'objectives': sol['objectives'],
+            })
+            continue
+
         summary = build_summary(
             mode=mode, tn=tn,
             os_result=sol['os_result'],
@@ -301,6 +416,17 @@ def run_case(case):
             summary['budget'] = sol['budget']
         if 'weight' in sol:
             summary['weight'] = sol['weight']
+        if method == 'mga':
+            summary['mga_role'] = sol['mga_role']
+            summary['mga_feasible'] = True
+            summary['mga_direction'] = (
+                str(list(sol['mga_direction']))
+                if sol['mga_direction'] is not None else None)
+            summary['mga_infeasible_reason'] = None
+            summary['r_star'] = sol['r_star']
+            summary['J_ratio'] = sol['J_ratio']
+            if sol['mga_role'] == 'anchor':
+                summary['budget'] = sol['budget']
         summary['objectives'] = sol['objectives']
         summaries.append(summary)
 
@@ -350,7 +476,7 @@ if __name__ == '__main__':
         },
         'technical': {
             'mode': 'economic',
-            'method': 'sweep',
+            'method': 'mga',
             'env_price_source': 'aef',
             'token': '96e53647b34ef4fb37b6958e9285eff9938ad7ce',
             'budget_tol': 1e-4,
@@ -364,8 +490,13 @@ if __name__ == '__main__':
             'n_points': 8,
             'sweep': {
                 'p_grid_max': {'min': 300, 'max': 300, 'step': 25},
-                'budget':     {'min': 10e6, 'max': 1500e6, 'step': 10e6},
+                'budget':     {'min': 425e6, 'max': 425e6, 'step': 1e6},
             },
+            'eps': 0.1,           # MGA slack for NPV/CAPEX ratio
+            'alpha': 1.0,         # MGA floor for NPV
+            'max_mga_iter': 100,  # total MGA direction solves
+            'angle_tol': 2.0,     # deg; min separation between facet normals
+            'growth_tol': 1e-3,   # relative; stop when hull growth stalls
         },
     }
     sols, summaries = run_case(case)
@@ -387,12 +518,17 @@ if __name__ == '__main__':
         )
 
     for s in summaries:
-        print("method={}  weight={}  J_eco={:.4g}  J_env={:.4g}".format(
+        obj = s.get('objectives') or {}
+        env_val = obj.get('environmental')
+        env_str = ("{:.4g}".format(env_val)
+                   if env_val is not None else "n/a")
+        print("method={}  weight={}  J_eco={}  J_env={}".format(
             s['method'],
             s.get('weight', 'n/a'),
-            s['objectives']['economic'],
-            s['objectives']['environmental']))
+            ("{:.4g}".format(obj['economic'])
+             if obj.get('economic') is not None else "n/a"),
+            env_str))
         if s['method'] == 'SOO':
             print("-" * 40)
             for k, v in s.items():
-                print(f"{k:>24}: {v}")       
+                print(f"{k:>24}: {v}")

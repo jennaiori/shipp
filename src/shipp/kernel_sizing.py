@@ -5,6 +5,8 @@ import numpy as np
 import numpy_financial as npf
 import pyomo.environ as pyo
 import time
+import itertools
+from scipy.spatial import ConvexHull, QhullError
 
 from shipp.components import Storage, Production, OpSchedule
 from shipp.timeseries import TimeSeries
@@ -910,3 +912,268 @@ def extract_solution(
                 os_res.dual_prices = None
 
     return os_res
+
+def solve_sizing_MGA(
+    model,
+    meta,
+    nominal_costs,
+    anchor,
+    eps=0.1,
+    alpha=1.0,
+    max_mga_iter=100,
+    angle_tol=5.0,
+    growth_tol=1e-4,
+    verbose=False,
+):
+    """Map the near-profitability-optimal design space by hull expansion.
+
+    Constraints C1 (NPV/CAPEX >= (1-eps) * r_star) and C2 (NPV >=
+    alpha * J_ratio) delimit the near-optimal region. Solves start from
+    the axis extremes (max/min of each euro-scaled capacity) and then
+    iterate: build the convex hull of the designs found so far in the
+    euro-scaled capacity space and maximize along each not-yet-tried
+    outward facet normal, in the style of van Greevenbroek et al.
+    (2025). Each solve returns a boundary point that expands the hull.
+    The run stops when the iteration budget is exhausted, no new facet
+    normals remain outside ``angle_tol`` of tried directions, or hull
+    volume growth over a pass falls below ``growth_tol``.
+
+    ``anchor`` is {'os_result', 'J_eco', 'capex'} from the runner's
+    budget sweep; it defines r_star = J_eco / capex and J_ratio, and
+    seeds the hull. ``max_mga_iter`` caps all direction solves
+    including seeds.
+
+    Returns a flat list, anchor first, same entry schema as before.
+    'mga_direction' labels seeds as ('axis', name, sign) and expansion
+    solves as ('normal', n_0, ..., n_{k-1}).
+    """
+    if anchor is None:
+        raise ValueError(
+            "solve_sizing_MGA needs the anchor from the runner's budget "
+            "sweep: {'os_result', 'J_eco', 'capex'}.")
+
+    J_ratio = float(anchor['J_eco'])
+    capex_anchor = float(anchor['capex'])
+    if capex_anchor <= 0:
+        raise ValueError(
+            "Anchor nominal capex must be positive, got {}.".format(
+                capex_anchor))
+    r_star = J_ratio / capex_anchor
+
+    if verbose:
+        print("MGA anchor: r_star={:.6g}  J={:.4g}".format(r_star, J_ratio))
+
+    stor1 = meta['stor1']
+    stor2 = meta['stor2']
+    scales = {
+        'x1': nominal_costs['prod1'],
+        'x2': nominal_costs['prod2'],
+        'p_cap1': nominal_costs['stor1_e'] * stor1.duration,
+        'p_cap2': nominal_costs['stor2_e'] * stor2.duration,
+    }
+    free_vars = []
+    for name, var in (
+        ('x1', model.x1),
+        ('x2', model.x2),
+        ('p_cap1', model.p_cap1),
+        ('p_cap2', model.p_cap2),
+    ):
+        lb, ub = var.bounds
+        if lb is not None and ub is not None and abs(ub - lb) < 1e-12:
+            continue
+        if scales[name] <= 0:
+            if verbose:
+                print("MGA: excluding zero-cost variable '{}'".format(name))
+            continue
+        free_vars.append((name, var))
+    if not free_vars:
+        raise RuntimeError("MGA: no free design variables.")
+    k = len(free_vars)
+
+    C_expr = (
+        nominal_costs['prod1'] * model.x1
+        + nominal_costs['prod2'] * model.x2
+        + nominal_costs['stor1_e'] * stor1.duration * model.p_cap1
+        + nominal_costs['stor2_e'] * stor2.duration * model.p_cap2
+    )
+    model.C1 = pyo.Constraint(
+        expr=model.J_eco - (1.0 - eps) * r_star * C_expr >= 0)
+    model.C2 = pyo.Constraint(
+        expr=model.J_eco - alpha * J_ratio >= 0)
+
+    opt = pyo.SolverFactory(meta['name_solver'])
+    if 'gurobi' in meta['name_solver']:
+        opt.options['MIPGap'] = 1e-4
+        opt.options['Seed'] = 0
+        opt.options['Threads'] = 1
+        opt.options['StartNodeLimit'] = -3
+        opt.options['NumericFocus'] = 1
+
+    # Anchor design point in the scaled capacity space.
+    os_a = anchor['os_result']
+    anchor_design = {
+        'x1': float(os_a.production_list[0].p_max),
+        'x2': float(os_a.production_list[1].p_max),
+        'p_cap1': float(os_a.storage_list[0].e_cap) / stor1.duration,
+        'p_cap2': float(os_a.storage_list[1].e_cap) / stor2.duration,
+    }
+    points = [np.array([scales[name] * anchor_design[name]
+                        for name, _ in free_vars])]
+
+    solutions = [{
+        'method': 'mga',
+        'mga_role': 'anchor',
+        'mga_feasible': True,
+        'mga_direction': None,
+        'r_star': r_star,
+        'J_ratio': J_ratio,
+        'objectives': {'economic': J_ratio, 'environmental': None},
+        'os_result': anchor['os_result'],
+        'mga_infeasible_reason': None,
+    }]
+    tried_dirs = []
+    n_solves = 0
+
+    pending = []
+    for i, (name, _) in enumerate(free_vars):
+        for sign in (1.0, -1.0):
+            d = np.zeros(k)
+            d[i] = sign
+            pending.append((('axis', name, int(sign)), d))
+
+    prev_volume = None
+    try:
+        while pending and n_solves < max_mga_iter:
+            for label, d in pending:
+                if n_solves >= max_mga_iter:
+                    break
+                expr = sum(
+                    float(d[i]) * scales[free_vars[i][0]] * free_vars[i][1]
+                    for i in range(k) if d[i] != 0.0)
+
+                if hasattr(model, 'obj'):
+                    model.del_component(model.obj)
+                model.obj = pyo.Objective(expr=expr, sense=pyo.maximize)
+
+                if verbose:
+                    print("  direction={} ".format(label), end=" ",
+                          flush=True)
+                t_d = time.perf_counter()
+                results = opt.solve(model, tee=False)
+                t_solve = time.perf_counter() - t_d
+
+                status = results.solver.status
+                term = results.solver.termination_condition
+                if (status is not pyo.SolverStatus.ok
+                        or term is not pyo.TerminationCondition.optimal):
+                    if term not in (
+                            pyo.TerminationCondition.infeasible,
+                            pyo.TerminationCondition.infeasibleOrUnbounded):
+                        raise RuntimeError(
+                            "MGA direction solve failed: direction={}, "
+                            "status={}, termination={}".format(
+                                label, status, term))
+                    feasible = False
+                    if verbose:
+                        print("{:.2f} s  infeasible".format(t_solve))
+                else:
+                    feasible = True
+                    if verbose:
+                        print("{:.2f} s  J_eco={:.4g}".format(
+                            t_solve, pyo.value(model.J_eco)))
+                n_solves += 1
+                tried_dirs.append(d / np.linalg.norm(d))
+
+                if not feasible:
+                    solutions.append({
+                        'method': 'mga',
+                        'mga_role': 'direction',
+                        'mga_feasible': False,
+                        'mga_direction': label,
+                        'r_star': r_star,
+                        'J_ratio': J_ratio,
+                        'objectives': {'economic': None,
+                                       'environmental': None},
+                        'os_result': None,
+                        'mga_infeasible_reason': 'direction infeasible',
+                    })
+                    continue
+
+                design = np.array(
+                    [float(pyo.value(var)) for _, var in free_vars])
+                scaled = np.array(
+                    [scales[free_vars[i][0]] * design[i] for i in range(k)])
+                if any(np.allclose(scaled, p, rtol=1e-6, atol=1e-9)
+                       for p in points):
+                    if verbose:
+                        print("    duplicate design, not recorded")
+                    continue
+
+                points.append(scaled)
+                solutions.append({
+                    'method': 'mga',
+                    'mga_role': 'direction',
+                    'mga_feasible': True,
+                    'mga_direction': label,
+                    'r_star': r_star,
+                    'J_ratio': J_ratio,
+                    'objectives': {
+                        'economic': pyo.value(model.J_eco),
+                        'environmental': (
+                            pyo.value(model.J_env)
+                            if meta['env_available'] else None),
+                    },
+                    'os_result': extract_solution(model, meta),
+                    'mga_infeasible_reason': None,
+                })
+
+            if n_solves >= max_mga_iter:
+                break
+
+            pts = np.array(points)
+            if pts.shape[0] < k + 1:
+                break
+            try:
+                hull = ConvexHull(pts)
+            except QhullError:
+                try:
+                    hull = ConvexHull(pts, qhull_options='QJ')
+                except QhullError:
+                    break
+
+            if prev_volume is not None:
+                growth = ((hull.volume - prev_volume)
+                          / max(prev_volume, 1e-12))
+                if verbose:
+                    print("MGA hull: volume={:.6g}  growth={:.3g}".format(
+                        hull.volume, growth))
+                if growth < growth_tol:
+                    break
+            prev_volume = hull.volume
+
+            pending = []
+            cos_tol = np.cos(np.radians(angle_tol))
+            for row in hull.equations:
+                n_vec = row[:k]
+                n_unit = n_vec / np.linalg.norm(n_vec)
+                if any(float(n_unit @ t) >= cos_tol for t in tried_dirs):
+                    continue
+                tried_dirs.append(n_unit)
+                pending.append(
+                    (('normal',)
+                     + tuple(round(float(v), 4) for v in n_unit), n_unit))
+            if not pending:
+                if verbose:
+                    print("MGA hull: no new facet normals, space covered")
+                break
+    finally:
+        if hasattr(model, 'obj'):
+            model.del_component(model.obj)
+        model.del_component(model.C1)
+        model.del_component(model.C2)
+
+    if verbose:
+        print("MGA done: {} solves, {} unique vertices".format(
+            n_solves, len(solutions) - 1))
+
+    return solutions
