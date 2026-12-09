@@ -1166,6 +1166,219 @@ def solve_sizing_MGA(
                 if verbose:
                     print("MGA hull: no new facet normals, space covered")
                 break
+
+        # --- phase 3: bespoke dispatch-oriented directions ---
+        n_t = meta['n']
+        prof1_t = meta['prof1_unit'].data
+        prof2_t = meta['prof2_unit'].data
+        if meta['formulation'] == 'lp_alt':
+            p_stor_t = [model.p_vec1[t] + model.p_vec2[t]
+                        for t in range(n_t)]
+        else:
+            p_stor_t = [model.p_vec1_discharge[t] - model.p_vec1_charge[t]
+                        + model.p_vec2_discharge[t] - model.p_vec2_charge[t]
+                        for t in range(n_t)]
+
+        delivered = [
+            prof1_t[t] * model.x1 + prof2_t[t] * model.x2
+            + p_stor_t[t] - model.p_cur[t]
+            for t in range(n_t)
+        ]
+
+        # (a) max feed-in == max grid capacity factor
+        if hasattr(model, 'obj'):
+            model.del_component(model.obj)
+        model.obj = pyo.Objective(expr=sum(delivered), sense=pyo.maximize)
+        if verbose:
+            print("  direction=('bespoke', 'feed-in', 'max') ",
+                end=" ", flush=True)
+        t_d = time.perf_counter()
+        results = opt.solve(model, tee=False)
+        t_solve = time.perf_counter() - t_d
+        status = results.solver.status
+        term = results.solver.termination_condition
+        if (status is not pyo.SolverStatus.ok
+                or term is not pyo.TerminationCondition.optimal):
+            raise RuntimeError(
+                "MGA bespoke solve failed: direction=('bespoke', 'feed-in', "
+                "'max'), status={}, termination={}".format(status, term))
+        if verbose:
+            print("{:.2f} s  J_eco={:.4g}".format(
+                t_solve, pyo.value(model.J_eco)))
+        solutions.append({
+            'method': 'mga',
+            'mga_role': 'bespoke',
+            'mga_feasible': True,
+            'mga_direction': ('bespoke', 'feed-in', 'max'),
+            'r_star': r_star,
+            'J_ratio': J_ratio,
+            'objectives': {
+                'economic': pyo.value(model.J_eco),
+                'environmental': (
+                    pyo.value(model.J_env)
+                    if meta['env_available'] else None),
+            },
+            'os_result': extract_solution(model, meta),
+            'mga_infeasible_reason': None,
+        })
+
+        # (b) min feed-in (trivial: curtail to the floor)
+        if hasattr(model, 'obj'):
+            model.del_component(model.obj)
+        model.obj = pyo.Objective(expr=sum(delivered), sense=pyo.minimize)
+        if verbose:
+            print("  direction=('bespoke', 'feed-in', 'min') ",
+                end=" ", flush=True)
+        t_d = time.perf_counter()
+        results = opt.solve(model, tee=False)
+        t_solve = time.perf_counter() - t_d
+        status = results.solver.status
+        term = results.solver.termination_condition
+        if (status is not pyo.SolverStatus.ok
+                or term is not pyo.TerminationCondition.optimal):
+            raise RuntimeError(
+                "MGA bespoke solve failed: direction=('bespoke', 'feed-in', "
+                "'min'), status={}, termination={}".format(status, term))
+        if verbose:
+            print("{:.2f} s  J_eco={:.4g}".format(
+                t_solve, pyo.value(model.J_eco)))
+        solutions.append({
+            'method': 'mga',
+            'mga_role': 'bespoke',
+            'mga_feasible': True,
+            'mga_direction': ('bespoke', 'feed-in', 'min'),
+            'r_star': r_star,
+            'J_ratio': J_ratio,
+            'objectives': {
+                'economic': pyo.value(model.J_eco),
+                'environmental': (
+                    pyo.value(model.J_env)
+                    if meta['env_available'] else None),
+            },
+            'os_result': extract_solution(model, meta),
+            'mga_infeasible_reason': None,
+        })
+
+        # (c) max baseload: P_min of the delivered profile
+        model.p_base = pyo.Var(domain=pyo.NonNegativeReals)
+        model.p_base_con = pyo.Constraint(
+            model.vec_n,
+            rule=lambda m, t: m.p_base <= (
+                prof1_t[t] * m.x1 + prof2_t[t] * m.x2
+                + p_stor_t[t] - m.p_cur[t]))
+        if hasattr(model, 'obj'):
+            model.del_component(model.obj)
+        model.obj = pyo.Objective(expr=model.p_base, sense=pyo.maximize)
+        if verbose:
+            print("  direction=('bespoke', 'baseload', 'max') ",
+                end=" ", flush=True)
+        t_d = time.perf_counter()
+        results = opt.solve(model, tee=False)
+        t_solve = time.perf_counter() - t_d
+        status = results.solver.status
+        term = results.solver.termination_condition
+        if (status is pyo.SolverStatus.ok
+                and term is not pyo.TerminationCondition.optimal):
+            raise RuntimeError(
+                "MGA bespoke solve failed: direction=('bespoke', 'baseload', "
+                "'max'), status={}, termination={}".format(status, term))
+        if verbose:
+            print("{:.2f} s  p_base={:.4g}  J_eco={:.4g}".format(
+                t_solve, pyo.value(model.p_base), pyo.value(model.J_eco)))
+        solutions.append({
+            'method': 'mga',
+            'mga_role': 'bespoke',
+            'mga_feasible': True,
+            'mga_direction': ('bespoke', 'baseload', 'max'),
+            'r_star': r_star,
+            'J_ratio': J_ratio,
+            'objectives': {
+                'economic': pyo.value(model.J_eco),
+                'environmental': (
+                    pyo.value(model.J_env)
+                    if meta['env_available'] else None),
+            },
+            'os_result': extract_solution(model, meta),
+            'mga_infeasible_reason': None,
+        })
+        model.del_component(model.p_base_con)
+        model.del_component(model.p_base)
+
+        # (d,e) environmental J_env max/min
+        if meta['env_available']:
+            if hasattr(model, 'obj'):
+                model.del_component(model.obj)
+            model.obj = pyo.Objective(expr=model.J_env, sense=pyo.maximize)
+            if verbose:
+                print("  direction=('bespoke', 'J_env', 'max') ",
+                    end=" ", flush=True)
+            t_d = time.perf_counter()
+            results = opt.solve(model, tee=False)
+            t_solve = time.perf_counter() - t_d
+            status = results.solver.status
+            term = results.solver.termination_condition
+            if (status is not pyo.SolverStatus.ok
+                    or term is not pyo.TerminationCondition.optimal):
+                raise RuntimeError(
+                    "MGA bespoke solve failed: direction=('bespoke', 'J_env', "
+                    "'max'), status={}, termination={}".format(status, term))
+            if verbose:
+                print("{:.2f} s  J_eco={:.4g}  J_env={:.4g}".format(
+                    t_solve, pyo.value(model.J_eco), pyo.value(model.J_env)))
+            solutions.append({
+                'method': 'mga',
+                'mga_role': 'bespoke',
+                'mga_feasible': True,
+                'mga_direction': ('bespoke', 'J_env', 'max'),
+                'r_star': r_star,
+                'J_ratio': J_ratio,
+                'objectives': {
+                    'economic': pyo.value(model.J_eco),
+                    'environmental': pyo.value(model.J_env),
+                },
+                'os_result': extract_solution(model, meta),
+                'mga_infeasible_reason': None,
+            })
+
+            if hasattr(model, 'obj'):
+                model.del_component(model.obj)
+            model.obj = pyo.Objective(expr=model.J_env, sense=pyo.minimize)
+            if verbose:
+                print("  direction=('bespoke', 'J_env', 'min') ",
+                    end=" ", flush=True)
+            t_d = time.perf_counter()
+            results = opt.solve(model, tee=False)
+            t_solve = time.perf_counter() - t_d
+            status = results.solver.status
+            term = results.solver.termination_condition
+            if (status is not pyo.SolverStatus.ok
+                    or term is not pyo.TerminationCondition.optimal):
+                raise RuntimeError(
+                    "MGA bespoke solve failed: direction=('bespoke', 'J_env', "
+                    "'min'), status={}, termination={}".format(status, term))
+            if verbose:
+                print("{:.2f} s  J_eco={:.4g}  J_env={:.4g}".format(
+                    t_solve, pyo.value(model.J_eco), pyo.value(model.J_env)))
+            solutions.append({
+                'method': 'mga',
+                'mga_role': 'bespoke',
+                'mga_feasible': True,
+                'mga_direction': ('bespoke', 'J_env', 'min'),
+                'r_star': r_star,
+                'J_ratio': J_ratio,
+                'objectives': {
+                    'economic': pyo.value(model.J_eco),
+                    'environmental': pyo.value(model.J_env),
+                },
+                'os_result': extract_solution(model, meta),
+                'mga_infeasible_reason': None,
+            })
+        else:
+            if verbose:
+                print("  skipping bespoke J_env pair: no environmental "
+                    "cost basis")
+
+
     finally:
         if hasattr(model, 'obj'):
             model.del_component(model.obj)

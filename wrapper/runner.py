@@ -316,6 +316,7 @@ def run_case(case):
                     discount_rate_env=0.0,
                     n_year=n_year,
                     t_wall=0.0, caught=[],
+                    p_grid_max=sc['p_grid_max'],
                 )
                 capex = summary_s['nominal_capex_meur'] * 1e6
                 ratio = J_eco / capex if capex > 0 else float('-inf')
@@ -391,6 +392,10 @@ def run_case(case):
                 'r_star': sol['r_star'],
                 'J_ratio': sol['J_ratio'],
                 'objectives': sol['objectives'],
+                'feed_in_gwh': None,
+                'grid_cf': None,
+                'baseload_mw': None,
+                'baseload_frac': None,
             })
             continue
 
@@ -408,6 +413,7 @@ def run_case(case):
             discount_rate_env=0.0,
             n_year=n_year,
             t_wall=t_wall, caught=caught,
+            p_grid_max=sc['p_grid_max'],
         )
         summary['method'] = sol['method']
         summary['dimension'] = sol.get('dimension', mode)
@@ -490,7 +496,7 @@ if __name__ == '__main__':
             'n_points': 8,
             'sweep': {
                 'p_grid_max': {'min': 300, 'max': 300, 'step': 25},
-                'budget':     {'min': 425e6, 'max': 425e6, 'step': 1e6},
+                'budget':     {'min': 425e6, 'max': 435e6, 'step': 1e6},
             },
             'eps': 0.1,           # MGA slack for NPV/CAPEX ratio
             'alpha': 1.0,         # MGA floor for NPV

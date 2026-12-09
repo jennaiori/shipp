@@ -774,7 +774,7 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
                   opex_eco,
                   capex_nominal_eco, capex_nominal_env,
                   discount_rate_eco, discount_rate_env, n_year,
-                  t_wall, caught):
+                  t_wall, caught, p_grid_max=None):
     """Assemble the ex-post summary for a sizing case.
 
     Args:
@@ -887,6 +887,14 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
         'curtail_frac': curtailed / raw.sum() if raw.sum() > 0 else 0.0,
         'rte_realized': (discharge_total / charge_total
                          if charge_total > 0 else None),
+
+        # Grid utilization
+        'feed_in_gwh': float(np.sum(power_out)) * dt * 1e-3,
+        'grid_cf': (float(np.sum(power_out)) / (p_grid_max * len(power_out))
+                    if p_grid_max else None),
+        'baseload_mw': float(np.min(power_out)),
+        'baseload_frac': (float(np.min(power_out)) / (p_grid_max)
+                          if p_grid_max else None),
 
         # Economic dimension
         'nominal_capex_meur': capex_nominal_eco_total * 1e-6,
