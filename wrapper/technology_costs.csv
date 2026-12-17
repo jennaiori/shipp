@@ -9,7 +9,9 @@ wind,capex,DNK,2020,DEA TC,mean,1184632,EUR/MW,https://ens.dk/en/analyses-and-st
 wind,opex,DNK,2020,DEA TC,mean,17387,EUR/MW/y,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2025 system in 2020 EUR not including variable OPEX
 lfp,capex,DNK,2020,DEA TC,mean,288000,EUR/MWh,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2025 system in 2020 EUR
 lfp,opex,DNK,2020,DEA TC,mean,8352,EUR/MWh/y,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2025 system in 2020 EUR
-caes,capex,DNK,2020,DEA TC,mean,691210,EUR/MWh,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2020 system in 2020 EUR
-caes,opex,DNK,2020,DEA TC,mean,2616,EUR/MWh/y,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2020 system in 2020 EUR not including variable OPEX
+caes,capex,DNK,2020,DEA TC,mean,1063400,EUR/MWh,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2030 adiabatic system in 2020 EUR
+caes,opex,DNK,2020,DEA TC,mean,2616,EUR/MWh/y,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2030 adiabatic system in 2020 EUR not including variable OPEX
 vrfb,capex,DNK,2020,DEA TC,mean,530000,EUR/MWh,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2025 system in 2020 EUR
 vrfb,opex,DNK,2020,DEA TC,mean,3975,EUR/MWh/y,https://ens.dk/en/analyses-and-statistics/technology-catalogues,costs for 2025 system in 2020 EUR not including variable OPEX
+flasc,capex,NED,2025,FLASC,mean,469000,EUR/MWh,personal communication,costs for 2025 system in 2025 EUR
+flasc,opex,NED,2025,FLASC,mean,3833,EUR/MWh/y,personal communication,costs for 2025 system in 2025 EUR not including variable OPEX

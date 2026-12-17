@@ -9,7 +9,9 @@ wind,capex,EUR,2025,Sierra-Montoya et al. (2025),mean,480500,kgCO2eq/MW,https://
 wind,opex,EUR,2025,Sierra-Montoya et al. (2025),mean,0,kgCO2eq/MW/y,https://doi.org/10.1111/jiec.70114,interpolation of parametric model for 4.45MW with 80-100m hub height partially based on original LCA but including cabling
 lfp,capex,EUR,2026,Jasper et al. (2026),mean,151000,kgCO2eq/MWh,https://doi.org/10.1039/d5ya00341e,based on 1MW/2MWh air-cooled containerized system with 15 year lifetime including balance-of-plant
 lfp,opex,EUR,2026,Jasper et al. (2026),mean,0,kgCO2eq/MWh/y,https://doi.org/10.1039/d5ya00341e,based on 1MW/2MWh air-cooled containerized system with 15 year lifetime including balance-of-plant
-caes,capex,,,,mean,,kgCO2eq/MWh,,no data available
-caes,opex,,,,mean,,kgCO2eq/MWh/y,,no data available
+caes,capex,EUR,2025,Lucas et al. (2025),mean,39000,kgCO2eq/MWh,https://doi.org/10.1002/est2.70194,based on 100 MW/600MWh A-CAES cavern system with 6h compression and 3.7h expansion and 70% round trip efficiency
+caes,opex,EUR,2025,Lucas et al. (2025),mean,0,kgCO2eq/MWh/y,https://doi.org/10.1002/est2.70194,based on 100 MW/600MWh A-CAES cavern system with 6h compression and 3.7h expansion and 70% round trip efficiency
 vrfb,capex,EUR,2020,He et al. (2020),mean,184000,kgCO2eq/MWh,https://doi.org/10.1016/j.jclepro.2020.121740,based on full system estimate including balance-of-plant
 vrfb,opex,EUR,2020,He et al. (2020),mean,0,kgCO2eq/MWh/y,https://doi.org/10.1016/j.jclepro.2020.121740,based on full system estimate including balance-of-plant
+flasc,capex,EUR,2025,FLASC,mean,250000,kgCO2eq/MWh,personal communication,provisional estimate
+flasc,opex,EUR,2025,FLASC,mean,0,kgCO2eq/MWh/y,personal communication,provisional estimate

@@ -61,11 +61,11 @@
   },
   "caes": {
     "duration": 10,
-    "eff_charge": 0.8,
-    "eff_discharge": 0.8,
+    "eff_charge": 0.84,
+    "eff_discharge": 0.84,
     "lifetime": 40,
-    "dod": 0.8,
-    "note": "CAES parameters based on DEA TC data for 2020. Efficiency is DC assuming symmetric losses. DoD assumed to be 80%. Duration in hours."
+    "dod": 1.0,
+    "note": "A-CAES parameters based on DEA TC data for 2030. Efficiency is DC assuming symmetric losses. DoD assumed to be 100%. Duration in hours."
   },
   "vrfb": {
     "duration": 2,
@@ -74,5 +74,13 @@
     "lifetime": 25,
     "dod": 0.8,
     "note": "VRFB parameters based on DEA TC data for 2025. Efficiency is DC assuming symmetric losses. DoD assumed to be 80%. Duration in hours."
+  },
+    "flasc": {
+    "duration": 14.46,
+    "eff_charge": 0.83,
+    "eff_discharge": 0.83,
+    "lifetime": 40,
+    "dod": 1.0,
+    "note": "FLASC parameters based personal communication. Duration in hours."
   }
 }
