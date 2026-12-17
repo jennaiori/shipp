@@ -25,6 +25,9 @@ from pvlib.pvsystem import PVSystem
 from pvlib.location import Location
 from pvlib.modelchain import ModelChain
 from pvlib.temperature import TEMPERATURE_MODEL_PARAMETERS
+import openmeteo_requests
+import requests_cache
+from retry_requests import retry
 
 BETA_OBJ_DEFAULT = 1e-4
 DEFAULT_CACHE_DIR = os.path.join(
@@ -279,7 +282,8 @@ def get_profile(spec, sc, tx, tn):
     if name == 'pv':
         series = pv_generation_profile(
             sc['lat'], sc['lon'], sc['price_year'], tx['params_json'],
-            tilt=tx.get('pv_tilt'), azimuth=tx.get('pv_azim'))
+            tilt=tx.get('pv_tilt'), azimuth=tx.get('pv_azim'),
+            weather_source=tn.get('pv_weather_source', 'pvgis'))
         return TimeSeries(series.to_numpy(dtype=float), 1.0)
 
     raise ValueError(
@@ -920,29 +924,85 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
 
 ### Solar PV modeling with pvlib
 
-def get_pvgis_hourly(lat, lon, year, cache_dir="pvgis_cache"):
-    cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    key = f"{lat:.4f}_{lon:.4f}_{year}_horizontal"
-    path = cache_dir / f"{key}.parquet"
-    if path.exists():
-        return pd.read_parquet(path)
-    data, meta = pvlib.iotools.get_pvgis_hourly(
-        latitude=lat, longitude=lon,
-        start=year, end=year,
-        raddatabase="PVGIS-SARAH3",
-        components=False,
-        surface_tilt=0,
-        surface_azimuth=0,
-        map_variables=True,
+def get_pvgis_hourly(lat, lon, year, cache_dir=DEFAULT_CACHE_DIR):
+    """Return hourly ghi/temp_air/wind_speed from PVGIS-SARAH3 (horizontal).
+
+    Cached as parquet keyed on lat, lon, year.
+    """
+    cache_file = os.path.join(
+        cache_dir,
+        'weather_pvgis_{:.4f}_{:.4f}_{}.parquet'.format(lat, lon, int(year)))
+    if os.path.isfile(cache_file):
+        df = pd.read_parquet(cache_file)
+        if list(df.columns) == ['ghi', 'temp_air', 'wind_speed']:
+            return df
+
+    data, _ = pvlib.iotools.get_pvgis_hourly(
+        latitude=lat, longitude=lon, start=year, end=year,
+        raddatabase="PVGIS-SARAH3", components=False,
+        surface_tilt=0, surface_azimuth=0, map_variables=True,
     )
-    data.to_parquet(path)
-    return data
+    data = data[~data.index.duplicated(keep="first")]
+    ghi_col = "poa_global" if "poa_global" in data.columns else "ghi"
+    out = pd.DataFrame({
+        "ghi": data[ghi_col],
+        "temp_air": data["temp_air"],
+        "wind_speed": data["wind_speed"],
+    })
+    os.makedirs(cache_dir, exist_ok=True)
+    out.to_parquet(cache_file)
+    return out
+
+
+def get_openmeteo_hourly(lat, lon, year, cache_dir=DEFAULT_CACHE_DIR):
+    """Return hourly ghi/temp_air/wind_speed from the Open-Meteo archive.
+
+    Fetches year-1-12-31 through year-12-31 and slices to the calendar
+    year. Cached as parquet keyed on lat, lon, year.
+    """
+    cache_file = os.path.join(
+        cache_dir,
+        'weather_openmeteo_{:.4f}_{:.4f}_{}.parquet'.format(lat, lon, int(year)))
+    if os.path.isfile(cache_file):
+        df = pd.read_parquet(cache_file)
+        if list(df.columns) == ['ghi', 'temp_air', 'wind_speed']:
+            return df
+
+    session = requests_cache.CachedSession(
+        os.path.join(cache_dir, '.om_cache'), expire_after=-1)
+    client = openmeteo_requests.Client(
+        session=retry(session, retries=5, backoff_factor=0.2))
+    resp = client.weather_api(
+        "https://archive-api.open-meteo.com/v1/archive",
+        params={
+            "latitude": lat, "longitude": lon,
+            "start_date": "{}-12-31".format(year - 1),
+            "end_date": "{}-12-31".format(year),
+            "hourly": "shortwave_radiation,temperature_2m,wind_speed_10m",
+            "wind_speed_unit": "ms",
+            "timezone": "UTC",
+        },
+    )[0]
+    hourly = resp.Hourly()
+    n = len(hourly.Variables(0).ValuesAsNumpy())
+    index = pd.date_range(
+        start=pd.to_datetime(hourly.Time(), unit="s", utc=True),
+        periods=n, freq='h')
+    df = pd.DataFrame({
+        "ghi": hourly.Variables(0).ValuesAsNumpy(),
+        "temp_air": hourly.Variables(1).ValuesAsNumpy(),
+        "wind_speed": hourly.Variables(2).ValuesAsNumpy(),
+    }, index=index)
+    out = df.loc[
+        "{}-01-01".format(year):"{}-12-31 23:00".format(year)]
+    os.makedirs(cache_dir, exist_ok=True)
+    out.to_parquet(cache_file)
+    return out
 
 
 def pv_generation_profile(lat, lon, year, params_path, tilt=None, azimuth=None,
+                          weather_source='pvgis',
                           cache_dir=DEFAULT_CACHE_DIR,
-                          pvgis_cache_dir="pvgis_cache",
                           dc_model="cec"):
     """Return a normalized PV AC generation profile from pvlib.
 
@@ -973,7 +1033,7 @@ def pv_generation_profile(lat, lon, year, params_path, tilt=None, azimuth=None,
     cache_file = cache_path(cache_dir, 'pv',
                         lat=round(float(lat), 4), lon=round(float(lon), 4),
                         year=int(year), tilt=tilt, azimuth=azimuth,
-                        dc_model=dc_model)
+                        dc_model=dc_model, weather_source=weather_source)
     cached = read_cache(cache_file)
     if cached is not None:
         data, _ = cached
@@ -999,11 +1059,25 @@ def pv_generation_profile(lat, lon, year, params_path, tilt=None, azimuth=None,
     u1     = farm['u1']
     pitch  = module['length_m'] / gcr
 
-    ### pvgis hourly data and irradiance component calculations 
-    data = get_pvgis_hourly(lat, lon, year, cache_dir=pvgis_cache_dir)
-    ghi = data["poa_global"].clip(lower=0).rename("ghi")
+    ### hourly weather data and irradiance component calculations
+    if weather_source == 'pvgis':
+        # SARAH3 is instantaneous at the satellite scan moment
+        data = get_pvgis_hourly(lat, lon, year, cache_dir=cache_dir)
+        midpoint_minutes = 0
+    elif weather_source == 'openmeteo':
+        # shortwave_radiation is a preceding-hour mean
+        data = get_openmeteo_hourly(lat, lon, year, cache_dir=cache_dir)
+        midpoint_minutes = 30
+    else:
+        raise ValueError(
+            "weather_source must be 'pvgis' or 'openmeteo', got '{}'".format(
+                weather_source))
 
-    solpos = pvlib.solarposition.get_solarposition(data.index, lat, lon)
+    ghi = data["ghi"].clip(lower=0).rename("ghi")
+
+    solpos_times = data.index - pd.Timedelta(minutes=midpoint_minutes)
+    solpos = pvlib.solarposition.get_solarposition(solpos_times, lat, lon)
+    solpos.index = data.index
     solar_zenith = solpos["apparent_zenith"]
     solar_azimuth = solpos["azimuth"]
 

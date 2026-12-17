@@ -55,6 +55,11 @@ def run_case(case):
         raise ValueError(
             "method must be 'SOO', 'weighted_sum', 'augmecon', 'sweep' "
             "or 'mga', got '{}'".format(method))
+    pv_source = tn.get('pv_weather_source', 'pvgis')
+    if pv_source not in ('pvgis', 'openmeteo'):
+        raise ValueError(
+            "pv_weather_source must be 'pvgis' or 'openmeteo', got '{}'".format(
+                pv_source))
     
     n = sc['n']
     dt = sc.get('dt', 1.0)
@@ -485,6 +490,7 @@ if __name__ == '__main__':
             'method': 'mga',
             'env_price_source': 'aef',
             'token': '96e53647b34ef4fb37b6958e9285eff9938ad7ce',
+            'pv_weather_source': 'openmeteo',
             'budget_tol': 1e-4,
             'formulation': 'milp',
             'name_solver': 'gurobi',
@@ -496,7 +502,7 @@ if __name__ == '__main__':
             'n_points': 8,
             'sweep': {
                 'p_grid_max': {'min': 300, 'max': 300, 'step': 25},
-                'budget':     {'min': 425e6, 'max': 435e6, 'step': 1e6},
+                'budget':     {'min': 410e6, 'max': 450e6, 'step': 2e6},
             },
             'eps': 0.1,           # MGA slack for NPV/CAPEX ratio
             'alpha': 1.0,         # MGA floor for NPV
