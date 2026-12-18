@@ -238,7 +238,18 @@ def load_env_signal(source, csv_path, year, cache_dir=DEFAULT_CACHE_DIR):
         raise ValueError(
             'No rows for year {} in {}'.format(year, csv_path))
 
-    data = np.clip(df[val_col].to_numpy(dtype=float), a_min=0.0, a_max=None)
+    df = df.set_index('hour_utc')
+    full_index = pd.date_range(
+        start=pd.Timestamp('{}-01-01 00:00'.format(year), tz='UTC'),
+        end=pd.Timestamp('{}-12-31 23:00'.format(year), tz='UTC'),
+        freq='h')
+    series = df[val_col].reindex(full_index)
+    assert not series.isna().any(), (
+        'NaN values in the reindexed environmental signal for source={} '
+        'year={}. The raw CSV is missing hours; sanitize it before use.'
+        .format(source, year))
+
+    data = np.clip(series.to_numpy(dtype=float), a_min=0.0, a_max=None)
 
     meta = dict(resource='env', source=source, year=year,
                 csv=csv_path,
@@ -269,19 +280,19 @@ def get_profile(spec, sc, tx, tn):
         ValueError: if name is not 'wind' or 'pv'.
     """
     name = spec['name']
+    year = sc['year']
 
     if name == 'wind':
         perf = load_parameters(tx['params_json'], 'wind_turbine')
         ts = fetch_profile_from_rninja(
-            sc['lat'], sc['lon'],
-            sc['date_from'], sc['date_to'], tn['token'],
+            sc['lat'], sc['lon'], year, tn['token'],
             height=perf['hub_height'], turbine=perf['name'])
         losses = perf.get('losses', 0.0)
         return TimeSeries(ts.data * (1.0 - losses), ts.dt)
 
     if name == 'pv':
         series = pv_generation_profile(
-            sc['lat'], sc['lon'], sc['price_year'], tx['params_json'],
+            sc['lat'], sc['lon'], year, tx['params_json'],
             tilt=tx.get('pv_tilt'), azimuth=tx.get('pv_azim'),
             weather_source=tn.get('pv_weather_source', 'pvgis'))
         return TimeSeries(series.to_numpy(dtype=float), 1.0)
@@ -289,7 +300,7 @@ def get_profile(spec, sc, tx, tn):
     raise ValueError(
         "name must be 'wind' or 'pv', got '{}'".format(name))
 
-def fetch_profile_from_rninja(lat, lon, date_from, date_to, token,
+def fetch_profile_from_rninja(lat, lon, year, token,
                               height, turbine,
                               dataset='merra2', cache_dir=DEFAULT_CACHE_DIR):
     """Fetch a normalised wind profile from renewables.ninja.
@@ -310,10 +321,12 @@ def fetch_profile_from_rninja(lat, lon, date_from, date_to, token,
     Raises:
         RuntimeError: if the API returns a non-200 status.
     """
+    date_from = '{}-01-01'.format(int(year))
+    date_to = '{}-01-01'.format(int(year) + 1)
     model_params = dict(height=height, turbine=turbine)
 
     cache_file = cache_path(cache_dir, 'wind', lat=lat, lon=lon,
-                            date_from=date_from, date_to=date_to,
+                            year=int(year),
                             dataset=dataset, **model_params)
     cached = read_cache(cache_file)
     if cached is not None:
@@ -340,7 +353,7 @@ def fetch_profile_from_rninja(lat, lon, date_from, date_to, token,
     data = df['electricity'].to_numpy(dtype=float)
 
     meta = dict(resource='wind', lat=lat, lon=lon,
-                date_from=date_from, date_to=date_to,
+                year=int(year),
                 dataset=dataset, source='renewables.ninja',
                 api_meta=payload.get('metadata', {}),
                 fetched_utc=pd.Timestamp.now(tz='UTC').isoformat())
@@ -778,7 +791,8 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
                   opex_eco,
                   capex_nominal_eco, capex_nominal_env,
                   discount_rate_eco, discount_rate_env, n_year,
-                  t_wall, caught, p_grid_max=None):
+                  t_wall, caught, p_grid_max=None,
+                  hours_in_year=None):
     """Assemble the ex-post summary for a sizing case.
 
     Args:
@@ -810,6 +824,8 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
 
     dt = os_result.power_out.dt
     power_out = os_result.power_out.data
+    n = len(power_out)
+    scale = (float(hours_in_year) / n) if hours_in_year is not None else 1.0
 
     raw = prod1_ts.data * x_prod1 + prod2_ts.data * x_prod2
     delivered = power_out.sum()
@@ -830,7 +846,7 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
     )
     factor_eco = npf.npv(discount_rate_eco, np.ones(n_year+1)) - 1
     if price_eco is not None:
-        revenue_eco = float(np.dot(price_eco.data, power_out)) * dt
+        revenue_eco = float(np.dot(price_eco.data, power_out)) * dt * scale
         opex_total_eco = (opex_eco['prod1'] * x_prod1
                           + opex_eco['prod2'] * x_prod2
                           + opex_eco['stor1'] * e_stor1
@@ -852,7 +868,7 @@ def build_summary(mode, tn, os_result, prod1_ts, prod2_ts,
     )
     factor_env = npf.npv(discount_rate_env, np.ones(n_year+1)) - 1
     if price_env is not None:
-        displaced_env = float(np.dot(price_env.data, power_out)) * dt
+        displaced_env = float(np.dot(price_env.data, power_out)) * dt * scale
         npv_env = factor_env * displaced_env - capex_eff_env
     else:
         displaced_env = None
@@ -1306,6 +1322,10 @@ def pv_generation_profile(lat, lon, year, params_path, tilt=None, azimuth=None,
         
     ac = mc.results.ac["p_mp"].clip(lower=0)
     ac_per_mwac = ac / inverter["pac0"]
+
+    assert len(ac_per_mwac) == len(effective_irradiance) == len(weather), (
+        "PV profile length mismatch: ac={}, irradiance={}, weather={}"
+        .format(len(ac_per_mwac), len(effective_irradiance), len(weather)))
 
     meta = dict(resource='pv', lat=lat, lon=lon, year=year,
                 tilt=best_tilt, azimuth=best_az,

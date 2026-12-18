@@ -61,10 +61,9 @@ def run_case(case):
             "pv_weather_source must be 'pvgis' or 'openmeteo', got '{}'".format(
                 pv_source))
     
-    n = sc['n']
+    year = sc['year']
     dt = sc.get('dt', 1.0)
     n_year = sc['n_year']
-    price_year = sc['price_year']
 
     p1_spec = tx['prod1']
     p2_spec = tx['prod2']
@@ -83,10 +82,21 @@ def run_case(case):
         print("Loading prices...", end=" ", flush=True)
     t = time.perf_counter()
     price_eco = load_price_from_csv(
-        sc['price_iso3'], price_year, sc['price_csv'])
+        sc['price_iso3'], year, sc['price_csv'])
 
     env_source = tn.get('env_price_source', 'mdf')
-    price_env = load_env_signal(env_source, tx['env_csv'], price_year)
+    price_env = load_env_signal(env_source, tx['env_csv'], year)
+
+    n = len(price_eco.data)
+    hours_in_year = float(n)  # stub: replace with calendar-based value
+                              # if sub/supra-year horizons are allowed
+    assert len(price_env.data) == n, (
+        "price_env length {} != price_eco length {}".format(
+            len(price_env.data), n))
+    assert len(prod1_ts.data) >= n, (
+        "prod1 profile length {} < n {}".format(len(prod1_ts.data), n))
+    assert len(prod2_ts.data) >= n, (
+        "prod2 profile length {} < n {}".format(len(prod2_ts.data), n))
 
     prod1_ts = TimeSeries(prod1_ts.data[:n], dt)
     prod2_ts = TimeSeries(prod2_ts.data[:n], dt)
@@ -101,12 +111,12 @@ def run_case(case):
     (prod1, annual_eco_p1, annual_env_p1,
      capex_eco_p1, capex_env_p1) = build_production(
         p1_spec['name'], tn['mode'], tx['params_json'], tx['costs_csv'],
-        tx['emissions_csv'], tx['inflation_csv'], price_year,
+        tx['emissions_csv'], tx['inflation_csv'], year,
         p1_spec['costs_year'], prod1_ts, n_year)
     (prod2, annual_eco_p2, annual_env_p2,
      capex_eco_p2, capex_env_p2) = build_production(
         p2_spec['name'], tn['mode'], tx['params_json'], tx['costs_csv'],
-        tx['emissions_csv'], tx['inflation_csv'], price_year,
+        tx['emissions_csv'], tx['inflation_csv'], year,
         p2_spec['costs_year'], prod2_ts, n_year)
 
     if s1_spec['name'] is None:
@@ -125,7 +135,7 @@ def run_case(case):
         (stor1, annual_eco_s1, annual_env_s1,
          capex_eco_s1, capex_env_s1) = build_storage(
             s1_spec['name'], tn['mode'], tx['params_json'], tx['costs_csv'],
-            tx['emissions_csv'], tx['inflation_csv'], price_year,
+            tx['emissions_csv'], tx['inflation_csv'], year,
             s1_spec['costs_year'], n_year)
 
     if s2_spec['name'] is None:
@@ -144,7 +154,7 @@ def run_case(case):
         (stor2, annual_eco_s2, annual_env_s2,
          capex_eco_s2, capex_env_s2) = build_storage(
             s2_spec['name'], tn['mode'], tx['params_json'], tx['costs_csv'],
-            tx['emissions_csv'], tx['inflation_csv'], price_year,
+            tx['emissions_csv'], tx['inflation_csv'], year,
             s2_spec['costs_year'], n_year)
 
     annual_cost_eco = {
@@ -205,6 +215,7 @@ def run_case(case):
             i_max=i_max, i_min=i_min,
             nominal_costs=nominal_costs,
             beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
+            hours_in_year=hours_in_year,
             options=dict(
                 name_solver=tn.get('name_solver', 'gurobi'),
                 formulation=tn.get('formulation', 'milp')),
@@ -254,6 +265,7 @@ def run_case(case):
                         p_grid_max=p_g, n=n,
                         i_max=i_max_s, i_min=i_min_s,
                         nominal_costs=nominal_costs,
+                        hours_in_year=hours_in_year,
                         beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
                         options=dict(
                             name_solver=tn.get('name_solver', 'gurobi'),
@@ -295,6 +307,7 @@ def run_case(case):
                     n_year=n_year,
                     p_grid_max=sc['p_grid_max'], n=n,
                     i_max=i_max_s, i_min=i_min_s,
+                    hours_in_year=hours_in_year,
                     nominal_costs=nominal_costs,
                     beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
                     options=dict(
@@ -309,7 +322,7 @@ def run_case(case):
                 J_eco = sol_s['objectives']['economic']
                 summary_s = build_summary(
                     mode=mode, tn=tn,
-                    os_result=sol_s['os_result'],
+                    os_result=sol['os_result'],
                     prod1_ts=prod1_ts, prod2_ts=prod2_ts,
                     price_eco=price_eco, price_env=price_env,
                     annual_cost_eco=annual_cost_eco,
@@ -320,8 +333,9 @@ def run_case(case):
                     discount_rate_eco=sc['discount_rate'],
                     discount_rate_env=0.0,
                     n_year=n_year,
-                    t_wall=0.0, caught=[],
+                    t_wall=t_wall, caught=caught,
                     p_grid_max=sc['p_grid_max'],
+                    hours_in_year=hours_in_year,
                 )
                 capex = summary_s['nominal_capex_meur'] * 1e6
                 ratio = J_eco / capex if capex > 0 else float('-inf')
@@ -352,6 +366,7 @@ def run_case(case):
                 n_year=n_year,
                 p_grid_max=sc['p_grid_max'], n=n,
                 i_max=None, i_min=None,
+                hours_in_year=hours_in_year,
                 nominal_costs=nominal_costs,
                 beta_obj=tn.get('beta_obj', BETA_OBJ_DEFAULT),
                 options=dict(
@@ -419,6 +434,7 @@ def run_case(case):
             n_year=n_year,
             t_wall=t_wall, caught=caught,
             p_grid_max=sc['p_grid_max'],
+            hours_in_year=hours_in_year,
         )
         summary['method'] = sol['method']
         summary['dimension'] = sol.get('dimension', mode)
@@ -443,7 +459,7 @@ def run_case(case):
 
     if tn.get('plot_dispatch', False) and method == 'SOO':
         start_dt = pd.Timestamp(
-            "{}-01-01 00:00".format(price_year), tz='UTC').tz_localize(None)
+            "{}-01-01 00:00".format(year), tz='UTC').tz_localize(None)
         price_label = ('Price [EUR/MWh]' if mode == 'economic'
                        else 'MEF [kgCO2e/MWh]')
         price_series = price_eco if mode == 'economic' else price_env
@@ -465,12 +481,10 @@ if __name__ == '__main__':
     case = {
         'scenario': {
             'lat': 52.3, 'lon': 5.3,
-            'date_from': '2021-01-01', 'date_to': '2022-01-01',
-            'price_iso3': 'NLD', 'price_year': 2021,
+            'price_iso3': 'NLD', 'year': 2024,
             'price_csv': 'ember_prices.csv',
             'p_grid_max': 300,
             'budget': None,
-            'n': 24 * 365,
             'n_year': 25,
             'discount_rate': 0.07,
         },

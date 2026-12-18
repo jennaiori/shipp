@@ -33,6 +33,7 @@ def build_sizing_model(
     i_min: float = None,
     nominal_costs: dict = None,
     beta_obj: float = 1e-4,
+    hours_in_year: float = None,
     options: dict = None,
 ) -> tuple[pyo.ConcreteModel, dict]:
     """Build the sizing/dispatch Pyomo model without an objective.
@@ -55,6 +56,9 @@ def build_sizing_model(
             constraints. Keys 'prod1', 'prod2', 'stor1_p', 'stor1_e',
             'stor2_p', 'stor2_e'.
         beta_obj: Curtailment penalty in the objective.
+        hours_in_year: Length of a calendar year in hours, used to rescale
+            the per-step revenue sum to one year. If None, defaults to
+            ``n`` (i.e. the horizon is treated as one full year).
         options: Model options. Keys 'formulation', 'epsilon', 'verbose',
             'return_duals', 'e_start1', 'e_start2', 'name_solver'.
 
@@ -107,6 +111,9 @@ def build_sizing_model(
             assert isinstance(e_start2, (float, int))
         if 'name_solver' in options:
             name_solver = options['name_solver']
+    if hours_in_year is None:
+        hours_in_year = float(n)
+    assert np.isfinite(hours_in_year) and hours_in_year > 0
 
     # --- environmental cost resolution ---
     env_missing = []
@@ -248,14 +255,14 @@ def build_sizing_model(
     factor_eco = npf.npv(discount_rate_eco, np.ones(n_year+1)) - 1
     factor_env = npf.npv(discount_rate_env, np.ones(n_year+1)) - 1
 
-    revenue_eco = pyo.Expression(expr=365 * 24 / n * factor_eco * sum(
+    revenue_eco = pyo.Expression(expr=hours_in_year / n * factor_eco * sum(
         (price_eco.data[t] + beta_obj)
         * (model.x1 * prof1_unit.data[t]
         + model.x2 * prof2_unit.data[t]
         + p_stor(t)
         - model.p_cur[t])
         for t in model.vec_n))
-    revenue_env = pyo.Expression(expr=365 * 24 / n * factor_env * sum(
+    revenue_env = pyo.Expression(expr=hours_in_year / n * factor_env * sum(
         (price_env.data[t] + beta_obj)
         * (model.x1 * prof1_unit.data[t]
         + model.x2 * prof2_unit.data[t]
@@ -438,6 +445,7 @@ def build_sizing_model(
 
     meta = {
         'dt': dt, 'n': n, 'n_year': n_year,
+        'hours_in_year': hours_in_year,
         'discount_rate_eco': discount_rate_eco,
         'discount_rate_env': discount_rate_env,
         'name_solver': name_solver,
