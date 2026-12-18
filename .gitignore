@@ -24,3 +24,4 @@ experiments/we25_robust_dispatch/results/*.json
 *.pckl
 *.txt
 *.log
+wrapper/nl_2021_2025_carbon_grid_signals.csv

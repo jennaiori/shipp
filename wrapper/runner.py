@@ -465,8 +465,8 @@ if __name__ == '__main__':
     case = {
         'scenario': {
             'lat': 52.3, 'lon': 5.3,
-            'date_from': '2023-01-01', 'date_to': '2024-01-01',
-            'price_iso3': 'NLD', 'price_year': 2023,
+            'date_from': '2021-01-01', 'date_to': '2022-01-01',
+            'price_iso3': 'NLD', 'price_year': 2021,
             'price_csv': 'ember_prices.csv',
             'p_grid_max': 300,
             'budget': None,
@@ -479,7 +479,7 @@ if __name__ == '__main__':
             'costs_csv': 'technology_costs.csv',
             'emissions_csv': 'technology_emissions.csv',
             'inflation_csv': 'inflation.csv',
-            'env_csv': 'nl_2023_2024_carbon_grid_signals.csv',
+            'env_csv': 'nl_2021_2025_carbon_grid_signals.csv',
             'prod1': {'name': 'wind', 'costs_year': 2020},
             'prod2': {'name': 'pv',   'costs_year': 2025},
             'stor1': {'name': 'lfp',  'costs_year': 2020},
@@ -487,8 +487,8 @@ if __name__ == '__main__':
         },
         'technical': {
             'mode': 'economic',
-            'method': 'mga',
-            'env_price_source': 'aef',
+            'method': 'SOO',
+            'env_price_source': 'moer',
             'token': '96e53647b34ef4fb37b6958e9285eff9938ad7ce',
             'pv_weather_source': 'openmeteo',
             'budget_tol': 1e-4,
